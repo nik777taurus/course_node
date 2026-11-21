@@ -1,43 +1,55 @@
 <script>
-  import { onMount, createEventDispatcher } from "svelte";
+  import { onMount, onDestroy, createEventDispatcher } from "svelte";
   import EasyMDE from "easymde";
-
-  import { createNote } from "./api";
+  import { createNote } from "./api.js";
 
   const dispatch = createEventDispatcher();
-
   let title = "";
-
+  let text = "";
+  let editor = null;
   let textarea;
+  let saving = false;
+  let error = null;
 
   onMount(() => {
-    const mdEditor = new EasyMDE({ element: textarea, forceSync: true, status: false });
-    return () => {
-      try {
-        mdEditor.cleanup();
-      } catch (_err) {}
-    };
+    editor = new EasyMDE({ element: textarea, initialValue: text, spellChecker: false, autoDownloadFontAwesome: true });
+    editor.codemirror.on("change", () => {
+      text = editor.value();
+    });
   });
 
-  const save = async () => {
-    const text = textarea.value;
-    if (!title && !text) {
-      return;
-    }
-    const note = await createNote(title, text);
-    dispatch("routeEvent", { type: "note-created", id: note._id });
-  };
+  onDestroy(() => {
+    if (editor) editor.toTextArea();
+  });
 
-  const cancel = () => {
-    dispatch("routeEvent", { type: "note-create-cancelled" });
-  };
+  async function onSave() {
+    saving = true;
+    error = null;
+    try {
+      const note = await createNote(title, text);
+      dispatch("saved", { id: note._id });
+    } catch (e) {
+      error = e.message;
+    } finally {
+      saving = false;
+    }
+  }
 </script>
 
-<div class="uk-margin-bottom">
-  <button on:click={save} class="uk-button uk-button-primary"><i class="fas fa-save" />&nbsp;Сохранить</button>
-  <button on:click={cancel} class="uk-button uk-button-default"><i class="fas fa-undo" />&nbsp;Отмена</button>
+<div class="uk-margin">
+  <input class="uk-input" type="text" placeholder="Заголовок" bind:value={title} />
+</div>
+<div class="uk-margin">
+  <textarea bind:this={textarea}></textarea>
 </div>
 
-<div class="uk-margin"><input bind:value={title} class="uk-input" type="text" placeholder="Заголовок" /></div>
+{#if error}
+  <div class="uk-alert uk-alert-danger"><p>{error}</p></div>
+{/if}
 
-<div class="uk-margin"><textarea bind:this={textarea} class="uk-textarea" /></div>
+<div class="uk-margin">
+  <button class="uk-button uk-button-primary uk-margin-small-right" on:click={onSave} disabled={saving}>
+    {saving ? "Сохранение..." : "Сохранить"}
+  </button>
+  <button class="uk-button uk-button-default" on:click={() => dispatch("cancel")}>Отмена</button>
+</div>

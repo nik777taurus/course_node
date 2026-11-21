@@ -1,155 +1,190 @@
 <script>
-  import Router, { link, location, push } from "svelte-spa-router";
-
-  import { routerPrefix, routePatterns, getActiveNoteId } from "./lib";
-  import { deleteAllArchived } from "./api";
-  import { getNotes } from "./api";
-
+  import { onMount } from "svelte";
+  import { push, location } from "svelte-spa-router";
+  import { getNotes, getNote, deleteAllArchived } from "./api.js";
+  import { getActiveNoteId, routerPrefix, routePatterns } from "./lib.js";
   import NoteCard from "./NoteCard.svelte";
-  import Progress from "./Progress.svelte";
   import NoteView from "./NoteView.svelte";
-  import NoteNew from "./NoteNew.svelte";
   import NoteEdit from "./NoteEdit.svelte";
+  import NoteNew from "./NoteNew.svelte";
+  import Progress from "./Progress.svelte";
+  import { noteUpdates } from "./bus.js";
 
-  export const routes = {
-    [routePatterns.new]: NoteNew,
-    [routePatterns.view]: NoteView,
-    [routePatterns.edit]: NoteEdit,
-  };
+  const AGES = [
+    { value: "week", label: "за неделю" },
+    { value: "month", label: "за месяц" },
+    { value: "threeMonths", label: "за 3 месяца" },
+    { value: "all", label: "за всё время" },
+    { value: "archive", label: "архив" },
+  ];
 
-  $: activeNoteId = getActiveNoteId($location);
-
-  let fetching;
+  let age = "week";
   let search = "";
-  let age = "1month";
   let page = 1;
-  let entries = [];
+  let totalPages = 1;
 
-  const fetch = ({ reset = false } = {}) => {
-    if (reset) {
+  let notes = [];
+  let loading = false;
+  let error = null;
+  let activeNote = null;
+  let activeId = null;
+
+  let pollTimer = null;
+
+  const isNew = () => $location === `${routerPrefix}${routePatterns.new}`;
+  const isEdit = () => $location.startsWith(`${routerPrefix}/`) && $location.endsWith("/edit");
+  const isArchive = () => age === "archive";
+
+  async function loadNotes() {
+    loading = true;
+    error = null;
+    try {
+      const res = await getNotes({ age, search, page });
+      notes = res.items;
+      totalPages = res.pages || 1;
+    } catch (e) {
+      error = e.message;
+    } finally {
+      loading = false;
+    }
+  }
+
+  $: ($noteUpdates, loadNotes()); // перезагружаем список при каждом инкременте
+
+  async function loadActive() {
+    activeId = getActiveNoteId($location);
+    if (!activeId) {
+      activeNote = null;
+      return;
+    }
+    try {
+      activeNote = await getNote(activeId);
+    } catch (e) {
+      activeNote = null;
+    }
+  }
+
+  let searchTimer = null;
+
+  function onFilterChange() {
+    page = 1;
+    loadNotes();
+  }
+
+  function onSearchInput() {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
       page = 1;
-      entries = [];
-    }
-    return (fetching = getNotes({ age, search, page }).then((data) => {
-      entries = entries.concat(data.data);
-      return data.hasMore;
-    }));
-  };
+      loadNotes();
+    }, 300);
+  }
 
-  fetch();
+  $: ($location, loadActive());
 
-  const loadMore = () => {
-    page += 1;
-    return fetch();
-  };
+  onMount(() => {
+    loadNotes();
+    loadActive();
+    pollTimer = setInterval(loadNotes, 20000);
+    return () => clearInterval(pollTimer);
+  });
 
-  const fetchFromScratch = ({ resetNav = true } = {}) => {
-    if (resetNav) {
-      push("/");
-    }
-    return fetch({ reset: true });
-  };
-
-  const refetch = async () => {
-    let oldPage = page;
-    await fetchFromScratch({ resetNav: false });
-    while (page < oldPage) {
-      await loadMore();
-    }
-  };
-
-  const deleteAll = async () => {
+  async function onDeleteAll() {
+    if (!confirm("Удалить все архивные заметки?")) return;
     await deleteAllArchived();
-    age = "1month";
-    fetchFromScratch();
-  };
+    if (activeId) push("/");
+    loadNotes();
+  }
 
-  const routeEvent = (event) => {
-    const { type, id } = (event && event.detail) || {};
-    switch (type) {
-      case "note-create-cancelled":
-      case "note-closed":
-        push("/");
-        break;
-      case "note-deleted":
-      case "note-archived":
-      case "note-unarchived":
-        push("/");
-        refetch();
-        break;
-      case "note-edit-started":
-        push(`/note/${id}/edit`);
-        break;
-      case "note-edit-cancelled":
-        push(`/note/${id}`);
-        break;
-      case "note-created":
-      case "note-edited":
-        push(`/note/${id}`);
-        refetch();
-        break;
-    }
-  };
+  function goNew() {
+    push(`${routerPrefix}${routePatterns.new}`);
+  }
+
+  function onSaved(id) {
+    if (id) push(`${routerPrefix}/${id}`);
+    else push("/");
+    loadNotes();
+    loadActive();
+  }
 </script>
 
-<section class="uk-flex uk-grid-collapse">
-  <aside class="uk-width-1-4 uk-padding-small">
-    {#if age !== 'archive'}
-      {#if activeNoteId === 'new'}
-        <button disabled class="uk-button uk-button-primary uk-display-block uk-width-1-1">Новая заметка</button>
-      {:else}
-        <a use:link={'/note/new'} href="/" class="uk-button uk-button-primary uk-display-block uk-width-1-1">Новая
-          заметка</a>
-      {/if}
-    {:else}
-      <button on:click={deleteAll} class="uk-button uk-button-secondary uk-display-block uk-width-1-1">Удалить весь
-        архив</button>
+<div class="uk-grid">
+  <div class="uk-width-1-3">
+    <div class="uk-margin">
+      <select class="uk-select" bind:value={age} on:change={onFilterChange}>
+        {#each AGES as a}
+          <option value={a.value}>{a.label}</option>
+        {/each}
+      </select>
+    </div>
+
+    <div class="uk-margin">
+      <input
+        class="uk-input"
+        type="text"
+        placeholder="поиск по заголовку"
+        bind:value={search}
+        on:input={onSearchInput}
+      />
+    </div>
+
+    <div class="uk-margin">
+      <button class="uk-button uk-button-primary uk-width-1-1" on:click={goNew}>+ Новая заметка</button>
+    </div>
+
+    {#if isArchive()}
+      <div class="uk-margin">
+        <button class="uk-button uk-button-danger uk-width-1-1" on:click={onDeleteAll}>Удалить все</button>
+      </div>
     {/if}
 
-    <p>
-      <!-- svelte-ignore a11y-no-onchange -->
-      <select bind:value={age} on:change={fetchFromScratch} class="uk-select">
-        <option value="1month">за месяц</option>
-        <option value="3months">за 3 месяца</option>
-        <option value="alltime">за всё время</option>
-        <option value="archive">архив</option>
-      </select>
-    </p>
-    <!-- <p class="uk-search uk-search-default uk-width-1-1">
-      <i uk-search-icon class="uk-icon uk-search-icon fas fa-search" />
-      <input
-        bind:value={search}
-        on:keyup={fetchFromScratch}
-        class="uk-search-input uk-width-1-1"
-        type="search"
-        placeholder="Поиск по заголовку" />
-    </p> -->
-
-    {#each entries as entry}
-      <NoteCard {entry} isActive={entry._id === activeNoteId} />
-    {/each}
-
-    {#await fetching}
+    {#if loading && notes.length === 0}
       <Progress />
-    {:then hasMore}
-      {#if hasMore}
+    {:else if notes.length === 0}
+      <p class="uk-text-muted">Заметок нет</p>
+    {:else}
+      <ul class="uk-list uk-list-divider">
+        {#each notes as note (note._id)}
+          <li><NoteCard {note} active={note._id === activeId} /></li>
+        {/each}
+      </ul>
+
+      {#if page < totalPages}
         <button
-          on:click={loadMore}
-          class="uk-button uk-button-secondary uk-margin-top uk-display-block uk-width-1-1">Загрузить ещё&hellip;</button>
+          class="uk-button uk-button-default uk-width-1-1"
+          on:click={() => {
+            page++;
+            loadNotes();
+          }}
+        >
+          Загрузить ещё
+        </button>
       {/if}
-    {:catch error}
-      <div class="uk-alert uk-alert-danger">
-        <p>Ошибка: {error.message}.</p>
-      </div>
-    {/await}
-  </aside>
-  <div class="uk-width-3-4 uk-padding-small">
-    <Router
-      {routes}
-      prefix={routerPrefix}
-      on:routeEvent={routeEvent}
-      on:routeLoaded={() => {
-        window.scrollTo(0, 0);
-      }} />
+    {/if}
   </div>
-</section>
+
+  <div class="uk-width-expand">
+    {#if error}
+      <div class="uk-alert uk-alert-danger"><p>{error}</p></div>
+    {/if}
+
+    {#if isNew()}
+      <NoteNew on:saved={(e) => onSaved(e.detail.id)} on:cancel={() => push("/")} />
+    {:else if isEdit() && activeNote}
+      <NoteEdit
+        note={activeNote}
+        on:saved={(e) => onSaved(e.detail.id)}
+        on:cancel={() => push(`${routerPrefix}/${activeNote._id}`)}
+      />
+    {:else if activeNote}
+      <NoteView
+        note={activeNote}
+        on:deleted={() => {
+          push("/");
+          loadNotes();
+        }}
+      />
+    {:else}
+      <p class="uk-text-muted">Выберите заметку из списка или создайте новую</p>
+    {/if}
+  </div>
+</div>
