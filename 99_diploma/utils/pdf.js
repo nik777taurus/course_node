@@ -1,0 +1,53 @@
+const puppeteer = require("puppeteer-core");
+const chromium = require("@sparticuz/chromium-min");
+const marked = require("marked");
+
+async function getBrowserOptions() {
+  // На Vercel / Linux используем @sparticuz/chromium-min
+  if (process.env.VERCEL || process.env.NODE_ENV === "production") {
+    const remotePack = process.env.CHROMIUM_REMOTE_EXEC_PATH;
+    if (!remotePack) {
+      throw new Error("CHROMIUM_REMOTE_EXEC_PATH is not set on Vercel.");
+    }
+
+    return {
+      args: chromium.args,
+      executablePath: await chromium.executablePath(remotePack),
+      headless: chromium.headless,
+    };
+  }
+
+  // Локально на Windows используем установленный Chrome
+  return {
+    args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    executablePath: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    headless: "new",
+  };
+}
+
+async function generatePdfBuffer(title, markdown) {
+  const html = `<!DOCTYPE html>
+    <html><head><meta charset="utf-8">
+    <style>
+      body { font-family: Arial, sans-serif; padding: 40px; line-height: 1.6; }
+      h1 { font-size: 26px; border-bottom: 2px solid #333; padding-bottom: 8px; }
+      pre { background: #f4f4f4; padding: 12px; border-radius: 6px; overflow-x: auto; }
+      code { background: #f4f4f4; padding: 2px 4px; border-radius: 3px; }
+      blockquote { border-left: 4px solid #ccc; margin-left: 0; padding-left: 12px; color: #555; }
+    </style></head>
+    <body><h1>${title}</h1>${marked.parse(markdown)}</body></html>`;
+
+  const options = await getBrowserOptions();
+  const browser = await puppeteer.launch(options);
+  const page = await browser.newPage();
+  await page.setContent(html, { waitUntil: "networkidle0" });
+  const buffer = await page.pdf({
+    format: "A4",
+    printBackground: true,
+    margin: { top: "20mm", bottom: "20mm" },
+  });
+  await browser.close();
+  return buffer;
+}
+
+module.exports = { generatePdfBuffer };
